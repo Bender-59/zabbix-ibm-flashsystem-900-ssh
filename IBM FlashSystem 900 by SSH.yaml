@@ -1,0 +1,1432 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 7c2cb727f85b492d88cd56e17127c64d
+      name: Templates/SAN
+  templates:
+    - uuid: 7b4e91c08a2d4f639e15c8a4b2d90101
+      template: 'IBM FlashSystem 900 by SSH'
+      name: 'IBM FlashSystem 900 by SSH'
+      groups:
+        - name: Templates/SAN
+      items:
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90103
+          name: 'IBM FS: Parsed JSON Data'
+          type: DEPENDENT
+          key: ibm.fs.data
+          delay: '0'
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var sections = {};
+                  var current = null;
+                  var lines = value.split(/\r?\n/);
+                  for (var i = 0; i < lines.length; i++) {
+                      var line = lines[i].trim();
+                      if (!line) continue;
+                      var m = line.match(/^===([A-Z]+)===$/);
+                      if (m) {
+                          current = m[1].toLowerCase();
+                          sections[current] = [];
+                      } else if (current) {
+                          sections[current].push(line);
+                      }
+                  }
+                  function parseKV(arr) {
+                      var obj = {};
+                      if (!arr) return obj;
+                      for (var i = 0; i < arr.length; i++) {
+                          var idx = arr[i].indexOf(':');
+                          if (idx > 0) {
+                              var k = arr[i].substring(0, idx).trim();
+                              var v = arr[i].substring(idx + 1).trim();
+                              obj[obj[k] !== undefined ? k + '_' + i : k] = v;
+                          }
+                      }
+                      return obj;
+                  }
+                  function parseTbl(arr, fixMac) {
+                      var res = [];
+                      if (!arr || arr.length < 2) return res;
+                      var headers = arr[0].split(':');
+                      for (var i = 1; i < arr.length; i++) {
+                          var lineStr = fixMac
+                              ? arr[i].replace(/([0-9a-fA-F]{2}):([0-9a-fA-F]{2}):([0-9a-fA-F]{2}):([0-9a-fA-F]{2}):([0-9a-fA-F]{2}):([0-9a-fA-F]{2})/g, '$1-$2-$3-$4-$5-$6')
+                              : arr[i];
+                          var cols = lineStr.split(':');
+                          if (cols.length < 2) continue;
+                          var row = {};
+                          for (var j = 0; j < headers.length; j++) {
+                              row[headers[j].trim()] = (cols[j] !== undefined) ? cols[j].trim() : '';
+                          }
+                          res.push(row);
+                      }
+                      return res;
+                  }
+                  function parseBytes(str) {
+                      if (!str) return 0;
+                      var m = String(str).trim().match(/^([\d.]+)\s*([KMGTPE]?B)?$/i);
+                      if (!m) return parseFloat(str) || 0;
+                      var val = parseFloat(m[1]);
+                      var unit = (m[2] || 'B').toUpperCase();
+                      var mult = {'B':1,'KB':1024,'MB':1048576,'GB':1073741824,'TB':1099511627776,'PB':1125899906842624};
+                      return Math.round(val * (mult[unit] || 1));
+                  }
+                  var out = {
+                      system: parseKV(sections.system),
+                      nodes: parseTbl(sections.nodes, false),
+                      enclosures: parseTbl(sections.enclosures, false),
+                      psus: parseTbl(sections.psus, false),
+                      batteries: parseTbl(sections.batteries, false),
+                      drives: parseTbl(sections.drives, false),
+                      pools: parseTbl(sections.pools, false),
+                      vdisks: parseTbl(sections.vdisks, false),
+                      fcports: parseTbl(sections.fcports, false),
+                      ethports: parseTbl(sections.ethports, true),
+                      ips: parseTbl(sections.ips, false),
+                      hosts: parseTbl(sections.hosts, false),
+                      events: parseTbl(sections.events, false)
+                  };
+                  out.system.total_capacity_bytes = parseBytes(out.system.total_mdisk_capacity);
+                  out.system.free_capacity_bytes = parseBytes(out.system.total_free_space);
+                  out.system.used_capacity_bytes = parseBytes(out.system.total_used_capacity);
+                  for (var p = 0; p < out.pools.length; p++) {
+                      out.pools[p].capacity_bytes = parseBytes(out.pools[p].capacity);
+                      out.pools[p].free_capacity_bytes = parseBytes(out.pools[p].free_capacity);
+                      out.pools[p].used_capacity_bytes = parseBytes(out.pools[p].used_capacity);
+                      out.pools[p].virtual_capacity_bytes = parseBytes(out.pools[p].virtual_capacity);
+                      out.pools[p].used_pct = out.pools[p].capacity_bytes > 0
+                          ? Math.round((out.pools[p].used_capacity_bytes / out.pools[p].capacity_bytes) * 10000) / 100 : 0;
+                  }
+                  for (var v = 0; v < out.vdisks.length; v++) {
+                      out.vdisks[v].capacity_bytes = parseBytes(out.vdisks[v].capacity);
+                  }
+                  out.unfixed_errors_count = 0;
+                  for (var e = 0; e < out.events.length; e++) {
+                      if (out.events[e].alert === 'yes' || out.events[e].status === 'alert') out.unfixed_errors_count++;
+                  }
+                  return JSON.stringify(out);
+          master_item:
+            key: 'ssh.run[ibm.fs.get,,{$IBM.SSH.PORT}]'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90115
+          name: 'IBM FS: Unfixed Events Log (JSON)'
+          type: DEPENDENT
+          key: ibm.fs.events.list
+          delay: '0'
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.events
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: ibm.fs.data
+          tags:
+            - tag: component
+              value: events
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90114
+          name: 'IBM FS: Unfixed Alerts Count'
+          type: DEPENDENT
+          key: ibm.fs.events.unfixed_alerts
+          delay: '0'
+          history: 30d
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.unfixed_errors_count
+          master_item:
+            key: ibm.fs.data
+          tags:
+            - tag: component
+              value: events
+          triggers:
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90202
+              expression: 'last(/IBM FlashSystem 900 by SSH/ibm.fs.events.unfixed_alerts)>0'
+              name: 'IBM FS: There are unfixed alert events ({ITEM.LASTVALUE})'
+              priority: HIGH
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90109
+          name: 'IBM FS: Free Capacity'
+          type: DEPENDENT
+          key: ibm.fs.system.capacity.free
+          delay: '0'
+          history: 30d
+          units: B
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.system.free_capacity_bytes
+          master_item:
+            key: ibm.fs.data
+          tags:
+            - tag: component
+              value: system
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90107
+          name: 'IBM FS: Total Capacity'
+          type: DEPENDENT
+          key: ibm.fs.system.capacity.total
+          delay: '0'
+          history: 30d
+          units: B
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.system.total_capacity_bytes
+          master_item:
+            key: ibm.fs.data
+          tags:
+            - tag: component
+              value: system
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90108
+          name: 'IBM FS: Used Capacity'
+          type: DEPENDENT
+          key: ibm.fs.system.capacity.used
+          delay: '0'
+          history: 30d
+          units: B
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.system.used_capacity_bytes
+          master_item:
+            key: ibm.fs.data
+          tags:
+            - tag: component
+              value: system
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90105
+          name: 'IBM FS: Firmware Version'
+          type: DEPENDENT
+          key: ibm.fs.system.code_level
+          delay: '0'
+          history: 7d
+          value_type: CHAR
+          trends: '0'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.system.code_level
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 6h
+          master_item:
+            key: ibm.fs.data
+          tags:
+            - tag: component
+              value: system
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90104
+          name: 'IBM FS: System Name'
+          type: DEPENDENT
+          key: ibm.fs.system.name
+          delay: '0'
+          history: 7d
+          value_type: CHAR
+          trends: '0'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.system.name
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 6h
+          master_item:
+            key: ibm.fs.data
+          tags:
+            - tag: component
+              value: system
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90106
+          name: 'IBM FS: Product Name'
+          type: DEPENDENT
+          key: ibm.fs.system.product_name
+          delay: '0'
+          history: 7d
+          value_type: CHAR
+          trends: '0'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.system.product_name
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 6h
+          master_item:
+            key: ibm.fs.data
+          tags:
+            - tag: component
+              value: system
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90121
+          name: 'ETH Port [Cluster MGMT] ({$IBM.FS.IP.MGMT1}): ICMP Ping'
+          type: SIMPLE
+          key: 'icmpping[{$IBM.FS.IP.MGMT1}]'
+          delay: '{$IBM.FS.POLL.INTERVAL}'
+          history: 30d
+          valuemap:
+            name: 'IBM FS FC Port Status'
+          tags:
+            - tag: component
+              value: network
+          triggers:
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90221
+              expression: 'max(/IBM FlashSystem 900 by SSH/icmpping[{$IBM.FS.IP.MGMT1}],#3)=0'
+              name: 'IBM FS: Cluster MGMT ({$IBM.FS.IP.MGMT1}) is unreachable by ICMP'
+              priority: HIGH
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90123
+          name: 'ETH Port [Service1] ({$IBM.FS.IP.SRV1}): ICMP Ping'
+          type: SIMPLE
+          key: 'icmpping[{$IBM.FS.IP.SRV1}]'
+          delay: '{$IBM.FS.POLL.INTERVAL}'
+          history: 30d
+          valuemap:
+            name: 'IBM FS FC Port Status'
+          tags:
+            - tag: component
+              value: network
+          triggers:
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90223
+              expression: 'max(/IBM FlashSystem 900 by SSH/icmpping[{$IBM.FS.IP.SRV1}],#3)=0'
+              name: 'IBM FS: Service1 ({$IBM.FS.IP.SRV1}) is unreachable by ICMP'
+              priority: WARNING
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90124
+          name: 'ETH Port [Service2] ({$IBM.FS.IP.SRV2}): ICMP Ping'
+          type: SIMPLE
+          key: 'icmpping[{$IBM.FS.IP.SRV2}]'
+          delay: '{$IBM.FS.POLL.INTERVAL}'
+          history: 30d
+          valuemap:
+            name: 'IBM FS FC Port Status'
+          tags:
+            - tag: component
+              value: network
+          triggers:
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90224
+              expression: 'max(/IBM FlashSystem 900 by SSH/icmpping[{$IBM.FS.IP.SRV2}],#3)=0'
+              name: 'IBM FS: Service2 ({$IBM.FS.IP.SRV2}) is unreachable by ICMP'
+              priority: WARNING
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90102
+          name: 'IBM FS: Get CLI Raw Data'
+          type: SSH
+          key: 'ssh.run[ibm.fs.get,,{$IBM.SSH.PORT}]'
+          delay: '{$IBM.FS.POLL.INTERVAL}'
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          params: |
+            echo "===SYSTEM==="; lssystem -delim :;
+            echo "===NODES==="; lsnodecanister -delim :;
+            echo "===ENCLOSURES==="; lsenclosure -delim :;
+            echo "===PSUS==="; lsenclosurepsu -delim :;
+            echo "===BATTERIES==="; lsenclosurebattery -delim :;
+            echo "===DRIVES==="; lsdrive -delim :;
+            echo "===POOLS==="; lsmdiskgrp -delim :;
+            echo "===VDISKS==="; lsvdisk -delim :;
+            echo "===FCPORTS==="; lsportfc -delim :;
+            echo "===ETHPORTS==="; lsportip -delim :;
+            echo "===IPS==="; lsip -delim :;
+            echo "===HOSTS==="; lshost -delim :;
+            echo "===EVENTS==="; lseventlog -fixed no -message no -delim :
+          username: '{$IBM.SSH.USER}'
+          password: '{$IBM.SSH.PASSWORD}'
+          timeout: 25s
+          tags:
+            - tag: component
+              value: raw
+      discovery_rules:
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90404
+          name: 'IBM FS: Batteries Discovery'
+          type: DEPENDENT
+          key: ibm.fs.batteries.discovery
+          delay: '0'
+          item_prototypes:
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90452
+              name: 'Battery [{#ENC.ID}:{#BAT.ID}]: Charge Level'
+              type: DEPENDENT
+              key: 'ibm.fs.battery.charge[{#ENC.ID},{#BAT.ID}]'
+              delay: '0'
+              history: 30d
+              value_type: FLOAT
+              units: '%'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.batteries[?(@.enclosure_id == "{#ENC.ID}" && @.battery_id == "{#BAT.ID}")].percent_charged.first()'
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: hardware
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90414
+              name: 'Battery [{#ENC.ID}:{#BAT.ID}]: Status'
+              type: DEPENDENT
+              key: 'ibm.fs.battery.status[{#ENC.ID},{#BAT.ID}]'
+              delay: '0'
+              history: 30d
+              valuemap:
+                name: 'IBM FS Status'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.batteries[?(@.enclosure_id == "{#ENC.ID}" && @.battery_id == "{#BAT.ID}")].status.first()'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var s = value.toLowerCase();
+                      if (s === 'online') return 1;
+                      if (s === 'degraded') return 2;
+                      if (s === 'offline') return 3;
+                      return 0;
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: hardware
+              trigger_prototypes:
+                - uuid: 7b4e91c08a2d4f639e15c8a4b2d90424
+                  expression: 'last(/IBM FlashSystem 900 by SSH/ibm.fs.battery.status[{#ENC.ID},{#BAT.ID}])<>1'
+                  name: 'IBM FS: Battery [{#ENC.ID}:{#BAT.ID}] is not online ({ITEM.LASTVALUE})'
+                  priority: HIGH
+                  tags:
+                    - tag: scope
+                      value: availability
+          master_item:
+            key: ibm.fs.data
+          lld_macro_paths:
+            - lld_macro: '{#BAT.ID}'
+              path: $.battery_id
+            - lld_macro: '{#ENC.ID}'
+              path: $.enclosure_id
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.batteries
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90405
+          name: 'IBM FS: Flash Modules / Drives Discovery'
+          type: DEPENDENT
+          key: ibm.fs.drives.discovery
+          delay: '0'
+          item_prototypes:
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90415
+              name: 'Drive [{#DRIVE.ID}] (Enc {#ENC.ID} Slot {#SLOT.ID}): Status'
+              type: DEPENDENT
+              key: 'ibm.fs.drive.status[{#DRIVE.ID}]'
+              delay: '0'
+              history: 30d
+              valuemap:
+                name: 'IBM FS Status'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.drives[?(@.id == "{#DRIVE.ID}")].status.first()'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var s = value.toLowerCase();
+                      if (s === 'online') return 1;
+                      if (s === 'degraded') return 2;
+                      if (s === 'offline') return 3;
+                      return 0;
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: storage
+              trigger_prototypes:
+                - uuid: 7b4e91c08a2d4f639e15c8a4b2d90425
+                  expression: 'last(/IBM FlashSystem 900 by SSH/ibm.fs.drive.status[{#DRIVE.ID}])<>1'
+                  name: 'IBM FS: Drive [{#DRIVE.ID}] (Enc {#ENC.ID} Slot {#SLOT.ID}) is not online ({ITEM.LASTVALUE})'
+                  priority: HIGH
+                  tags:
+                    - tag: scope
+                      value: availability
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90416
+              name: 'Drive [{#DRIVE.ID}] (Enc {#ENC.ID} Slot {#SLOT.ID}): Use'
+              type: DEPENDENT
+              key: 'ibm.fs.drive.use[{#DRIVE.ID}]'
+              delay: '0'
+              history: 7d
+              value_type: CHAR
+              trends: '0'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.drives[?(@.id == "{#DRIVE.ID}")].use.first()'
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 6h
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: storage
+          master_item:
+            key: ibm.fs.data
+          lld_macro_paths:
+            - lld_macro: '{#DRIVE.ID}'
+              path: $.id
+            - lld_macro: '{#ENC.ID}'
+              path: $.enclosure_id
+            - lld_macro: '{#SLOT.ID}'
+              path: $.slot_id
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.drives
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90402
+          name: 'IBM FS: Enclosures Discovery'
+          type: DEPENDENT
+          key: ibm.fs.enclosures.discovery
+          delay: '0'
+          item_prototypes:
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90412
+              name: 'Enclosure [{#ENC.ID}] ({#ENC.MTM}): Status'
+              type: DEPENDENT
+              key: 'ibm.fs.enclosure.status[{#ENC.ID}]'
+              delay: '0'
+              history: 30d
+              valuemap:
+                name: 'IBM FS Status'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.enclosures[?(@.id == "{#ENC.ID}")].status.first()'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var s = value.toLowerCase();
+                      if (s === 'online') return 1;
+                      if (s === 'degraded') return 2;
+                      if (s === 'offline') return 3;
+                      return 0;
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: hardware
+              trigger_prototypes:
+                - uuid: 7b4e91c08a2d4f639e15c8a4b2d90422
+                  expression: 'last(/IBM FlashSystem 900 by SSH/ibm.fs.enclosure.status[{#ENC.ID}])<>1'
+                  name: 'IBM FS: Enclosure [{#ENC.ID}] ({#ENC.SERIAL}) is not online ({ITEM.LASTVALUE})'
+                  priority: HIGH
+                  tags:
+                    - tag: scope
+                      value: availability
+          master_item:
+            key: ibm.fs.data
+          lld_macro_paths:
+            - lld_macro: '{#ENC.ID}'
+              path: $.id
+            - lld_macro: '{#ENC.MTM}'
+              path: $.product_MTM
+            - lld_macro: '{#ENC.SERIAL}'
+              path: $.serial_number
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.enclosures
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d9040a
+          name: 'IBM FS: Ethernet / Management Ports Discovery'
+          type: DEPENDENT
+          key: ibm.fs.ethports.discovery
+          delay: '0'
+          filter:
+            conditions:
+              - macro: '{#ETH.STATE}'
+                value: ^management_only$
+                formulaid: A
+          item_prototypes:
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90461
+              name: 'ETH Port [{#NODE.NAME}:P{#ETH.PORT}] ({#ETH.STATE}): Link Status'
+              type: DEPENDENT
+              key: 'ibm.fs.ethport.status[{#ETH.ID}]'
+              delay: '0'
+              history: 30d
+              valuemap:
+                name: 'IBM FS FC Port Status'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.ethports[?(@.id == "{#ETH.ID}")].link_state.first()'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var s = value.toLowerCase();
+                      if (s === 'active' || s === 'up' || s === 'online') return 1;
+                      if (s === 'inactive' || s === 'down' || s === 'offline') return 2;
+                      return 0;
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: network
+              trigger_prototypes:
+                - uuid: 7b4e91c08a2d4f639e15c8a4b2d90462
+                  expression: 'last(/IBM FlashSystem 900 by SSH/ibm.fs.ethport.status[{#ETH.ID}])<>1'
+                  name: 'IBM FS: Management ETH Port [{#NODE.NAME}:P{#ETH.PORT}] link is down ({ITEM.LASTVALUE})'
+                  priority: HIGH
+                  tags:
+                    - tag: scope
+                      value: availability
+          master_item:
+            key: ibm.fs.data
+          lld_macro_paths:
+            - lld_macro: '{#ETH.ID}'
+              path: $.id
+            - lld_macro: '{#ETH.PORT}'
+              path: $.port_id
+            - lld_macro: '{#ETH.STATE}'
+              path: $.state
+            - lld_macro: '{#NODE.ID}'
+              path: $.node_id
+            - lld_macro: '{#NODE.NAME}'
+              path: $.node_name
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.ethports
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90408
+          name: 'IBM FS: Active FC Ports Discovery'
+          type: DEPENDENT
+          key: ibm.fs.fcports.discovery
+          delay: '0'
+          filter:
+            conditions:
+              - macro: '{#FC.STATUS}'
+                value: ^inactive_unconfigured$
+                operator: NOT_MATCHES_REGEX
+                formulaid: A
+          item_prototypes:
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90433
+              name: 'FC Port [{#NODE.NAME}:P{#FC.PORT}] ({#FC.WWPN}): Status'
+              type: DEPENDENT
+              key: 'ibm.fs.fcport.status[{#FC.ID}]'
+              delay: '0'
+              history: 30d
+              valuemap:
+                name: 'IBM FS FC Port Status'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.fcports[?(@.id == "{#FC.ID}")].status.first()'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var s = value.toLowerCase();
+                      if (s === 'active') return 1;
+                      if (s === 'inactive_configured') return 2;
+                      if (s === 'inactive_unconfigured') return 3;
+                      return 0;
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: network
+              trigger_prototypes:
+                - uuid: 7b4e91c08a2d4f639e15c8a4b2d90442
+                  expression: 'last(/IBM FlashSystem 900 by SSH/ibm.fs.fcport.status[{#FC.ID}])<>1'
+                  name: 'IBM FS: FC Port [{#NODE.NAME}:P{#FC.PORT}] ({#FC.WWPN}) is not active ({ITEM.LASTVALUE})'
+                  priority: HIGH
+                  tags:
+                    - tag: scope
+                      value: availability
+          master_item:
+            key: ibm.fs.data
+          lld_macro_paths:
+            - lld_macro: '{#FC.ADAPTER}'
+              path: $.adapter_id
+            - lld_macro: '{#FC.ID}'
+              path: $.id
+            - lld_macro: '{#FC.PORT}'
+              path: $.port_id
+            - lld_macro: '{#FC.STATUS}'
+              path: $.status
+            - lld_macro: '{#FC.WWPN}'
+              path: $.WWPN
+            - lld_macro: '{#NODE.NAME}'
+              path: $.node_name
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.fcports
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90409
+          name: 'IBM FS: Hosts Discovery'
+          type: DEPENDENT
+          key: ibm.fs.hosts.discovery
+          delay: '0'
+          item_prototypes:
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90434
+              name: 'Host [{#HOST.NAME}]: Status'
+              type: DEPENDENT
+              key: 'ibm.fs.host.status[{#HOST.ID}]'
+              delay: '0'
+              history: 30d
+              valuemap:
+                name: 'IBM FS Status'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.hosts[?(@.id == "{#HOST.ID}")].status.first()'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var s = value.toLowerCase();
+                      if (s === 'online') return 1;
+                      if (s === 'degraded') return 2;
+                      if (s === 'offline') return 3;
+                      return 0;
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: hosts
+              trigger_prototypes:
+                - uuid: 7b4e91c08a2d4f639e15c8a4b2d90443
+                  expression: 'last(/IBM FlashSystem 900 by SSH/ibm.fs.host.status[{#HOST.ID}])<>1'
+                  name: 'IBM FS: Host [{#HOST.NAME}] is not online ({ITEM.LASTVALUE})'
+                  priority: AVERAGE
+                  tags:
+                    - tag: scope
+                      value: availability
+          master_item:
+            key: ibm.fs.data
+          lld_macro_paths:
+            - lld_macro: '{#HOST.ID}'
+              path: $.id
+            - lld_macro: '{#HOST.NAME}'
+              path: $.name
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.hosts
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90401
+          name: 'IBM FS: Node Canisters Discovery'
+          type: DEPENDENT
+          key: ibm.fs.nodes.discovery
+          delay: '0'
+          item_prototypes:
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90411
+              name: 'Node [{#NODE.NAME}]: Status'
+              type: DEPENDENT
+              key: 'ibm.fs.node.status[{#NODE.ID}]'
+              delay: '0'
+              history: 30d
+              valuemap:
+                name: 'IBM FS Status'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.nodes[?(@.id == "{#NODE.ID}")].status.first()'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var s = value.toLowerCase();
+                      if (s === 'online') return 1;
+                      if (s === 'degraded') return 2;
+                      if (s === 'offline') return 3;
+                      return 0;
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: hardware
+              trigger_prototypes:
+                - uuid: 7b4e91c08a2d4f639e15c8a4b2d90421
+                  expression: 'last(/IBM FlashSystem 900 by SSH/ibm.fs.node.status[{#NODE.ID}])<>1'
+                  name: 'IBM FS: Node canister [{#NODE.NAME}] is not online ({ITEM.LASTVALUE})'
+                  priority: HIGH
+                  tags:
+                    - tag: scope
+                      value: availability
+          master_item:
+            key: ibm.fs.data
+          lld_macro_paths:
+            - lld_macro: '{#NODE.ID}'
+              path: $.id
+            - lld_macro: '{#NODE.NAME}'
+              path: $.name
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.nodes
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90406
+          name: 'IBM FS: Pools Discovery'
+          type: DEPENDENT
+          key: ibm.fs.pools.discovery
+          delay: '0'
+          item_prototypes:
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d9041a
+              name: 'Pool [{#POOL.NAME}]: Free Capacity'
+              type: DEPENDENT
+              key: 'ibm.fs.pool.capacity.free[{#POOL.ID}]'
+              delay: '0'
+              history: 30d
+              units: B
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.pools[?(@.id == "{#POOL.ID}")].free_capacity_bytes.first()'
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: storage
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90418
+              name: 'Pool [{#POOL.NAME}]: Total Capacity'
+              type: DEPENDENT
+              key: 'ibm.fs.pool.capacity.total[{#POOL.ID}]'
+              delay: '0'
+              history: 30d
+              units: B
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.pools[?(@.id == "{#POOL.ID}")].capacity_bytes.first()'
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: storage
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90419
+              name: 'Pool [{#POOL.NAME}]: Used Capacity'
+              type: DEPENDENT
+              key: 'ibm.fs.pool.capacity.used[{#POOL.ID}]'
+              delay: '0'
+              history: 30d
+              units: B
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.pools[?(@.id == "{#POOL.ID}")].used_capacity_bytes.first()'
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: storage
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d9041b
+              name: 'Pool [{#POOL.NAME}]: Virtual Capacity'
+              type: DEPENDENT
+              key: 'ibm.fs.pool.capacity.virtual[{#POOL.ID}]'
+              delay: '0'
+              history: 30d
+              units: B
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.pools[?(@.id == "{#POOL.ID}")].virtual_capacity_bytes.first()'
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: storage
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90417
+              name: 'Pool [{#POOL.NAME}]: Status'
+              type: DEPENDENT
+              key: 'ibm.fs.pool.status[{#POOL.ID}]'
+              delay: '0'
+              history: 30d
+              valuemap:
+                name: 'IBM FS Status'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.pools[?(@.id == "{#POOL.ID}")].status.first()'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var s = value.toLowerCase();
+                      if (s === 'online') return 1;
+                      if (s === 'degraded') return 2;
+                      if (s === 'offline') return 3;
+                      return 0;
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: storage
+              trigger_prototypes:
+                - uuid: 7b4e91c08a2d4f639e15c8a4b2d90426
+                  expression: 'last(/IBM FlashSystem 900 by SSH/ibm.fs.pool.status[{#POOL.ID}])<>1'
+                  name: 'IBM FS: Pool [{#POOL.NAME}] is not online ({ITEM.LASTVALUE})'
+                  priority: HIGH
+                  tags:
+                    - tag: scope
+                      value: availability
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d9041c
+              name: 'Pool [{#POOL.NAME}]: Used Space (%)'
+              type: DEPENDENT
+              key: 'ibm.fs.pool.used_pct[{#POOL.ID}]'
+              delay: '0'
+              history: 30d
+              value_type: FLOAT
+              units: '%'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.pools[?(@.id == "{#POOL.ID}")].used_pct.first()'
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: storage
+              trigger_prototypes:
+                - uuid: 7b4e91c08a2d4f639e15c8a4b2d90428
+                  expression: 'last(/IBM FlashSystem 900 by SSH/ibm.fs.pool.used_pct[{#POOL.ID}])>{$IBM.FS.POOL.CRIT}'
+                  name: 'IBM FS: Pool [{#POOL.NAME}] space usage is critical (>{$IBM.FS.POOL.CRIT}%)'
+                  priority: HIGH
+                  tags:
+                    - tag: scope
+                      value: capacity
+                - uuid: 7b4e91c08a2d4f639e15c8a4b2d90427
+                  expression: 'last(/IBM FlashSystem 900 by SSH/ibm.fs.pool.used_pct[{#POOL.ID}])>{$IBM.FS.POOL.WARN}'
+                  name: 'IBM FS: Pool [{#POOL.NAME}] space usage is high (>{$IBM.FS.POOL.WARN}%)'
+                  priority: WARNING
+                  dependencies:
+                    - name: 'IBM FS: Pool [{#POOL.NAME}] space usage is critical (>{$IBM.FS.POOL.CRIT}%)'
+                      expression: 'last(/IBM FlashSystem 900 by SSH/ibm.fs.pool.used_pct[{#POOL.ID}])>{$IBM.FS.POOL.CRIT}'
+                  tags:
+                    - tag: scope
+                      value: capacity
+          master_item:
+            key: ibm.fs.data
+          lld_macro_paths:
+            - lld_macro: '{#POOL.ID}'
+              path: $.id
+            - lld_macro: '{#POOL.NAME}'
+              path: $.name
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.pools
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90403
+          name: 'IBM FS: PSUs Discovery'
+          type: DEPENDENT
+          key: ibm.fs.psus.discovery
+          delay: '0'
+          item_prototypes:
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90451
+              name: 'PSU [{#ENC.ID}:{#PSU.ID}]: Current Power'
+              type: DEPENDENT
+              key: 'ibm.fs.psu.power[{#ENC.ID},{#PSU.ID}]'
+              delay: '0'
+              history: 30d
+              value_type: FLOAT
+              units: W
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.psus[?(@.enclosure_id == "{#ENC.ID}" && @.PSU_id == "{#PSU.ID}")].current_power.first()'
+                - type: TRIM
+                  parameters:
+                    - W
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: hardware
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90413
+              name: 'PSU [{#ENC.ID}:{#PSU.ID}]: Status'
+              type: DEPENDENT
+              key: 'ibm.fs.psu.status[{#ENC.ID},{#PSU.ID}]'
+              delay: '0'
+              history: 30d
+              valuemap:
+                name: 'IBM FS Status'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.psus[?(@.enclosure_id == "{#ENC.ID}" && @.PSU_id == "{#PSU.ID}")].status.first()'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var s = value.toLowerCase();
+                      if (s === 'online') return 1;
+                      if (s === 'degraded') return 2;
+                      if (s === 'offline') return 3;
+                      return 0;
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: hardware
+              trigger_prototypes:
+                - uuid: 7b4e91c08a2d4f639e15c8a4b2d90423
+                  expression: 'last(/IBM FlashSystem 900 by SSH/ibm.fs.psu.status[{#ENC.ID},{#PSU.ID}])<>1'
+                  name: 'IBM FS: PSU [{#ENC.ID}:{#PSU.ID}] is not online ({ITEM.LASTVALUE})'
+                  priority: HIGH
+                  tags:
+                    - tag: scope
+                      value: availability
+          master_item:
+            key: ibm.fs.data
+          lld_macro_paths:
+            - lld_macro: '{#ENC.ID}'
+              path: $.enclosure_id
+            - lld_macro: '{#PSU.ID}'
+              path: $.PSU_id
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.psus
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90407
+          name: 'IBM FS: Volumes Discovery'
+          type: DEPENDENT
+          key: ibm.fs.vdisks.discovery
+          delay: '0'
+          item_prototypes:
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90432
+              name: 'Volume [{#VDISK.NAME}] ({#POOL.NAME}): Capacity'
+              type: DEPENDENT
+              key: 'ibm.fs.vdisk.capacity[{#VDISK.ID}]'
+              delay: '0'
+              history: 30d
+              units: B
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.vdisks[?(@.id == "{#VDISK.ID}")].capacity_bytes.first()'
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: storage
+            - uuid: 7b4e91c08a2d4f639e15c8a4b2d90431
+              name: 'Volume [{#VDISK.NAME}] ({#POOL.NAME}): Status'
+              type: DEPENDENT
+              key: 'ibm.fs.vdisk.status[{#VDISK.ID}]'
+              delay: '0'
+              history: 30d
+              valuemap:
+                name: 'IBM FS Status'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.vdisks[?(@.id == "{#VDISK.ID}")].status.first()'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var s = value.toLowerCase();
+                      if (s === 'online') return 1;
+                      if (s === 'degraded') return 2;
+                      if (s === 'offline') return 3;
+                      return 0;
+              master_item:
+                key: ibm.fs.data
+              tags:
+                - tag: component
+                  value: storage
+              trigger_prototypes:
+                - uuid: 7b4e91c08a2d4f639e15c8a4b2d90441
+                  expression: 'last(/IBM FlashSystem 900 by SSH/ibm.fs.vdisk.status[{#VDISK.ID}])<>1'
+                  name: 'IBM FS: Volume [{#VDISK.NAME}] is not online ({ITEM.LASTVALUE})'
+                  priority: HIGH
+                  tags:
+                    - tag: scope
+                      value: availability
+          master_item:
+            key: ibm.fs.data
+          lld_macro_paths:
+            - lld_macro: '{#POOL.NAME}'
+              path: $.parent_mdisk_grp_name
+            - lld_macro: '{#VDISK.ID}'
+              path: $.id
+            - lld_macro: '{#VDISK.NAME}'
+              path: $.name
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.vdisks
+      macros:
+        - macro: '{$IBM.FS.IP.MGMT1}'
+        - macro: '{$IBM.FS.IP.SRV1}'
+        - macro: '{$IBM.FS.IP.SRV2}'
+        - macro: '{$IBM.FS.POLL.INTERVAL}'
+          value: 1m
+        - macro: '{$IBM.FS.POOL.CRIT}'
+          value: '100'
+        - macro: '{$IBM.FS.POOL.WARN}'
+          value: '100'
+        - macro: '{$IBM.SSH.PASSWORD}'
+          type: SECRET_TEXT
+        - macro: '{$IBM.SSH.PORT}'
+          value: '22'
+        - macro: '{$IBM.SSH.USER}'
+          value: zabbix_mon
+      dashboards:
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90501
+          name: 'IBM FlashSystem 900 Overview'
+          pages:
+            - name: Overview
+              widgets:
+                - type: item
+                  name: 'Unfixed Critical Alerts'
+                  width: '14'
+                  height: '4'
+                  fields:
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: description
+                      value: 'Unfixed Alerts'
+                    - type: ITEM
+                      name: itemid
+                      value:
+                        host: 'IBM FlashSystem 900 by SSH'
+                        key: ibm.fs.events.unfixed_alerts
+                - type: honeycomb
+                  name: 'PSUs & Batteries'
+                  'y': '4'
+                  width: '24'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: items.0
+                      value: 'PSU*Status'
+                    - type: STRING
+                      name: items.1
+                      value: 'Battery*Status'
+                    - type: STRING
+                      name: primary_label
+                      value: '{ITEM.NAME}'
+                    - type: INTEGER
+                      name: primary_label_type
+                      value: '0'
+                    - type: INTEGER
+                      name: secondary_label_decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: secondary_label_type
+                      value: '1'
+                    - type: STRING
+                      name: thresholds.0.color
+                      value: E53935
+                    - type: STRING
+                      name: thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: thresholds.1.color
+                      value: 43A047
+                    - type: STRING
+                      name: thresholds.1.threshold
+                      value: '1'
+                    - type: STRING
+                      name: thresholds.2.color
+                      value: E53935
+                    - type: STRING
+                      name: thresholds.2.threshold
+                      value: '2'
+                - type: honeycomb
+                  name: 'Flash Modules (Drives)'
+                  'y': '9'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: items.0
+                      value: 'Drive*Status'
+                    - type: STRING
+                      name: primary_label
+                      value: '{ITEM.NAME}'
+                    - type: INTEGER
+                      name: primary_label_type
+                      value: '0'
+                    - type: INTEGER
+                      name: secondary_label_decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: secondary_label_type
+                      value: '1'
+                    - type: STRING
+                      name: thresholds.0.color
+                      value: E53935
+                    - type: STRING
+                      name: thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: thresholds.1.color
+                      value: 43A047
+                    - type: STRING
+                      name: thresholds.1.threshold
+                      value: '1'
+                    - type: STRING
+                      name: thresholds.2.color
+                      value: E53935
+                    - type: STRING
+                      name: thresholds.2.threshold
+                      value: '2'
+                - type: honeycomb
+                  name: 'Node Canisters'
+                  x: '14'
+                  width: '16'
+                  height: '4'
+                  fields:
+                    - type: STRING
+                      name: items.0
+                      value: 'Node*Status'
+                    - type: STRING
+                      name: primary_label
+                      value: '{ITEM.NAME}'
+                    - type: INTEGER
+                      name: primary_label_type
+                      value: '0'
+                    - type: INTEGER
+                      name: secondary_label_decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: secondary_label_type
+                      value: '1'
+                    - type: STRING
+                      name: thresholds.0.color
+                      value: E53935
+                    - type: STRING
+                      name: thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: thresholds.1.color
+                      value: 43A047
+                    - type: STRING
+                      name: thresholds.1.threshold
+                      value: '1'
+                    - type: STRING
+                      name: thresholds.2.color
+                      value: E53935
+                    - type: STRING
+                      name: thresholds.2.threshold
+                      value: '2'
+                - type: svggraph
+                  name: 'System Capacity'
+                  x: '24'
+                  'y': '4'
+                  width: '24'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color
+                      value: 1E88E5
+                    - type: STRING
+                      name: ds.0.hosts.0
+                      value: '*'
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'IBM FS: Total Capacity'
+                    - type: STRING
+                      name: ds.1.color
+                      value: E53935
+                    - type: STRING
+                      name: ds.1.hosts.0
+                      value: '*'
+                    - type: STRING
+                      name: ds.1.items.0
+                      value: 'IBM FS: Used Capacity'
+                    - type: STRING
+                      name: ds.2.color
+                      value: 43A047
+                    - type: STRING
+                      name: ds.2.hosts.0
+                      value: '*'
+                    - type: STRING
+                      name: ds.2.items.0
+                      value: 'IBM FS: Free Capacity'
+                - type: honeycomb
+                  name: 'ETH / Management & Service'
+                  x: '30'
+                  width: '20'
+                  height: '4'
+                  fields:
+                    - type: STRING
+                      name: items.0
+                      value: 'ETH Port*'
+                    - type: STRING
+                      name: primary_label
+                      value: '{ITEM.NAME}'
+                    - type: INTEGER
+                      name: primary_label_type
+                      value: '0'
+                    - type: INTEGER
+                      name: secondary_label_decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: secondary_label_type
+                      value: '1'
+                    - type: STRING
+                      name: thresholds.0.color
+                      value: E53935
+                    - type: STRING
+                      name: thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: thresholds.1.color
+                      value: 43A047
+                    - type: STRING
+                      name: thresholds.1.threshold
+                      value: '1'
+                    - type: STRING
+                      name: thresholds.2.color
+                      value: E53935
+                    - type: STRING
+                      name: thresholds.2.threshold
+                      value: '2'
+                - type: honeycomb
+                  name: 'Connected Hosts'
+                  x: '36'
+                  'y': '9'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: items.0
+                      value: 'Host*Status'
+                    - type: STRING
+                      name: primary_label
+                      value: '{ITEM.NAME}'
+                    - type: INTEGER
+                      name: primary_label_type
+                      value: '0'
+                    - type: INTEGER
+                      name: secondary_label_decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: secondary_label_type
+                      value: '1'
+                    - type: STRING
+                      name: thresholds.0.color
+                      value: E53935
+                    - type: STRING
+                      name: thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: thresholds.1.color
+                      value: 43A047
+                    - type: STRING
+                      name: thresholds.1.threshold
+                      value: '1'
+                    - type: STRING
+                      name: thresholds.2.color
+                      value: E53935
+                    - type: STRING
+                      name: thresholds.2.threshold
+                      value: '2'
+                - type: honeycomb
+                  name: 'Pools & Volumes'
+                  x: '48'
+                  'y': '4'
+                  width: '24'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: items.0
+                      value: 'Pool*Status'
+                    - type: STRING
+                      name: items.1
+                      value: 'Volume*Status'
+                    - type: STRING
+                      name: primary_label
+                      value: '{ITEM.NAME}'
+                    - type: INTEGER
+                      name: primary_label_type
+                      value: '0'
+                    - type: INTEGER
+                      name: secondary_label_decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: secondary_label_type
+                      value: '1'
+                    - type: STRING
+                      name: thresholds.0.color
+                      value: E53935
+                    - type: STRING
+                      name: thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: thresholds.1.color
+                      value: 43A047
+                    - type: STRING
+                      name: thresholds.1.threshold
+                      value: '1'
+                    - type: STRING
+                      name: thresholds.2.color
+                      value: E53935
+                    - type: STRING
+                      name: thresholds.2.threshold
+                      value: '2'
+                - type: honeycomb
+                  name: 'Active FC Ports'
+                  x: '50'
+                  width: '22'
+                  height: '4'
+                  fields:
+                    - type: STRING
+                      name: items.0
+                      value: 'FC Port*'
+                    - type: STRING
+                      name: primary_label
+                      value: '{ITEM.NAME}'
+                    - type: INTEGER
+                      name: primary_label_type
+                      value: '0'
+                    - type: INTEGER
+                      name: secondary_label_decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: secondary_label_type
+                      value: '1'
+                    - type: STRING
+                      name: thresholds.0.color
+                      value: E53935
+                    - type: STRING
+                      name: thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: thresholds.1.color
+                      value: 43A047
+                    - type: STRING
+                      name: thresholds.1.threshold
+                      value: '1'
+                    - type: STRING
+                      name: thresholds.2.color
+                      value: E53935
+                    - type: STRING
+                      name: thresholds.2.threshold
+                      value: '2'
+      valuemaps:
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90302
+          name: 'IBM FS FC Port Status'
+          mappings:
+            - value: '1'
+              newvalue: active
+            - value: '2'
+              newvalue: inactive_configured
+            - value: '3'
+              newvalue: inactive_unconfigured
+            - value: '0'
+              newvalue: unknown
+        - uuid: 7b4e91c08a2d4f639e15c8a4b2d90301
+          name: 'IBM FS Status'
+          mappings:
+            - value: '1'
+              newvalue: online
+            - value: '2'
+              newvalue: degraded
+            - value: '3'
+              newvalue: offline
+            - value: '0'
+              newvalue: unknown
