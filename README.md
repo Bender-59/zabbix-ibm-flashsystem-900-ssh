@@ -1,9 +1,3 @@
-# Zabbix 7.0 Enterprise SAN Storage Templates (Agentless / Native)
-
-Набор нативных шаблонов для **Zabbix 7.0+** без внешних скриптов, Python-обёрток и сторонних зависимостей. Весь сбор данных, пагинация и парсинг выполняются встроенными механизмами Zabbix (`Script` / `SSH agent` + `JavaScript` preprocessing + `Dependent items` + `LLD` + `Template Dashboards`).
-
----
-
 ## 1. `IBM FlashSystem 900 by SSH`
 Шаблон для систем хранения **IBM FlashSystem 900** (прошивки `1.5.x`, где отсутствует REST API на порту `7443`). Опрашивает СХД по **SSH (порт 22)** за одну сессию в цикл.
 
